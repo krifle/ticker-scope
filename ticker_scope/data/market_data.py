@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from dataclasses import dataclass
 
 import pandas as pd
 import yfinance as yf
 
+from ticker_scope.date_policy import is_crypto_symbol
 from ticker_scope.observability import get_logger
 
 
@@ -18,6 +19,7 @@ DEFAULT_SYMBOLS = [
     "NVDA",
     "GOOGL",
     "AMZN",
+    "BTC-USD",
     "NLR",
     "URA",
     "034020.KS",
@@ -26,6 +28,7 @@ DEFAULT_SYMBOLS = [
 ]
 
 SYMBOL_ALIASES = {
+    "BTC-USD": "비트코인",
     "034020.KS": "두산에너빌리티",
     "005930.KS": "삼성전자",
     "000660.KS": "SK하이닉스",
@@ -119,6 +122,20 @@ def to_prophet_frame(history: pd.DataFrame) -> pd.DataFrame:
     prophet_df["ds"] = pd.to_datetime(prophet_df["ds"])
     prophet_df["y"] = pd.to_numeric(prophet_df["y"], errors="coerce")
     return prophet_df.dropna(subset=["ds", "y"]).reset_index(drop=True)
+
+
+def keep_completed_price_bars(
+    history: pd.DataFrame,
+    symbol: str,
+    interval: str,
+    utc_today: date | None = None,
+) -> pd.DataFrame:
+    if history.empty or interval != "1d" or not is_crypto_symbol(symbol):
+        return history.copy()
+
+    cutoff = utc_today or datetime.now(UTC).date()
+    dates = pd.to_datetime(history["Date"], errors="coerce").dt.date
+    return history.loc[dates < cutoff].reset_index(drop=True)
 
 
 def _flatten_yfinance_columns(history: pd.DataFrame, symbol: str) -> pd.DataFrame:

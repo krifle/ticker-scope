@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
-from ticker_scope.date_policy import resolve_date_policy_for_symbol
+from ticker_scope.date_policy import is_crypto_symbol, resolve_date_policy_for_symbol
 from ticker_scope.data.database import get_connection, init_database
 from ticker_scope.data.repositories import (
     add_event,
@@ -26,16 +26,23 @@ LOGGER = get_logger(__name__)
 
 def load_storage_status(symbol: str, period: str, date_policy: str):
     effective_date_policy = resolve_date_policy_for_symbol(symbol, date_policy)
+    if is_crypto_symbol(symbol):
+        reference_date = datetime.now(UTC).date()
+        coverage_end = reference_date - timedelta(days=1)
+    else:
+        reference_date = date.today()
+        coverage_end = reference_date
     init_database()
     with get_connection() as connection:
         summary = get_database_summary(connection)
         coverage = get_price_coverage(
             connection,
             ticker=symbol,
-            start_date=period_to_start_date(period),
-            end_date=date.today(),
+            start_date=period_to_start_date(period, today=reference_date),
+            end_date=coverage_end,
             interval="1d",
             adjusted=True,
+            today=coverage_end,
             date_policy=effective_date_policy,
         )
         recent_sync_runs = get_recent_sync_runs(connection, ticker=symbol, limit=20)

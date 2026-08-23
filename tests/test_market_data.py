@@ -9,6 +9,7 @@ import pandas as pd
 from ticker_scope.data.market_data import (
     DEFAULT_SYMBOLS,
     MarketDataRequest,
+    keep_completed_price_bars,
     load_price_history,
     symbol_label,
 )
@@ -16,6 +17,7 @@ from ticker_scope.data.market_data import (
 
 class MarketDataTests(unittest.TestCase):
     def test_default_symbols_include_korean_doosan_enerbility(self) -> None:
+        self.assertIn("BTC-USD", DEFAULT_SYMBOLS)
         self.assertIn("034020.KS", DEFAULT_SYMBOLS)
         self.assertIn("005930.KS", DEFAULT_SYMBOLS)
         self.assertIn("000660.KS", DEFAULT_SYMBOLS)
@@ -24,7 +26,42 @@ class MarketDataTests(unittest.TestCase):
         self.assertEqual(symbol_label("034020.KS"), "034020.KS · 두산에너빌리티")
         self.assertEqual(symbol_label("005930.KS"), "005930.KS · 삼성전자")
         self.assertEqual(symbol_label("000660.KS"), "000660.KS · SK하이닉스")
+        self.assertEqual(symbol_label("btc-usd"), "BTC-USD · 비트코인")
         self.assertEqual(symbol_label("tsla"), "TSLA")
+
+    def test_completed_crypto_bars_exclude_in_progress_utc_day(self) -> None:
+        history = pd.DataFrame(
+            {
+                "Date": pd.to_datetime(["2024-01-03", "2024-01-04", "2024-01-05"]),
+                "Close": [10.0, 11.0, 12.0],
+            }
+        )
+
+        result = keep_completed_price_bars(
+            history,
+            symbol="BTC-USD",
+            interval="1d",
+            utc_today=date(2024, 1, 5),
+        )
+
+        self.assertEqual(
+            result["Date"].dt.date.tolist(),
+            [date(2024, 1, 3), date(2024, 1, 4)],
+        )
+
+    def test_completed_bar_filter_does_not_change_stock_history(self) -> None:
+        history = pd.DataFrame(
+            {"Date": pd.to_datetime(["2024-01-05"]), "Close": [12.0]}
+        )
+
+        result = keep_completed_price_bars(
+            history,
+            symbol="TSLA",
+            interval="1d",
+            utc_today=date(2024, 1, 5),
+        )
+
+        self.assertEqual(len(result), 1)
 
     def test_load_price_history_normalizes_yfinance_multiindex_response(self) -> None:
         columns = pd.MultiIndex.from_product(

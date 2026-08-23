@@ -5,10 +5,19 @@ from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
-from ticker_scope.date_policy import AUTO_BY_TICKER, resolve_date_policy_for_symbol
+from ticker_scope.date_policy import (
+    AUTO_BY_TICKER,
+    is_crypto_symbol,
+    resolve_date_policy_for_symbol,
+)
 from ticker_scope.data.database import get_connection, init_database
-from ticker_scope.data.market_data import MarketDataRequest, load_price_history
+from ticker_scope.data.market_data import (
+    MarketDataRequest,
+    keep_completed_price_bars,
+    load_price_history,
+)
 from ticker_scope.data.repositories import (
+    delete_daily_prices_on_or_after,
     find_missing_price_ranges,
     get_daily_prices,
     get_first_price_date,
@@ -54,14 +63,30 @@ def sync_price_history(
         effective_date_policy,
     )
     init_database()
-    requested_start = period_to_start_date(period)
-    today = date.today()
+    is_crypto = is_crypto_symbol(symbol)
+    today = datetime.now(UTC).date() if is_crypto else date.today()
+    requested_start = period_to_start_date(period, today=today)
     started_at = _utc_now()
     fetched_rows = 0
     stored_rows = 0
     message = "cache hit"
 
     with get_connection() as connection:
+        if is_crypto and interval == "1d":
+            removed_rows = delete_daily_prices_on_or_after(
+                connection,
+                symbol,
+                start_date=today,
+                interval=interval,
+                adjusted=auto_adjust,
+            )
+            if removed_rows:
+                LOGGER.info(
+                    "DB delete table=daily_prices ticker=%s rows=%s "
+                    "reason=incomplete_utc_candle",
+                    symbol,
+                    removed_rows,
+                )
         first_stored = get_first_price_date(
             connection,
             symbol,
@@ -96,7 +121,7 @@ def sync_price_history(
                     end_date=last_stored,
                     interval=interval,
                     adjusted=auto_adjust,
-                    min_business_day_run=5,
+                    min_business_day_run=1 if is_crypto else 5,
                     date_policy=effective_date_policy,
                 )
                 LOGGER.info(
@@ -117,6 +142,7 @@ def sync_price_history(
                 today=today,
                 force_refresh=force_refresh,
                 missing_ranges=missing_ranges,
+                refresh_recent_days=3 if is_crypto and interval == "1d" else 0,
             )
 
             sync_messages = []
@@ -134,6 +160,21 @@ def sync_price_history(
                     fetch_request.end,
                 )
                 downloaded = load_price_history(fetch_request)
+                completed_download = keep_completed_price_bars(
+                    downloaded,
+                    symbol=symbol,
+                    interval=interval,
+                    utc_today=today,
+                )
+                dropped_rows = len(downloaded) - len(completed_download)
+                if dropped_rows:
+                    LOGGER.info(
+                        "API filter provider=yfinance ticker=%s dropped_rows=%s "
+                        "reason=incomplete_utc_candle",
+                        symbol,
+                        dropped_rows,
+                    )
+                downloaded = completed_download
                 fetched_rows += len(downloaded)
                 request_stored_rows = upsert_daily_prices(
                     connection,
@@ -227,17 +268,17 @@ def sync_price_history(
     )
 
 
-def period_to_start_date(period: str) -> date | None:
+def period_to_start_date(period: str, today: date | None = None) -> date | None:
     period = period.lower().strip()
-    today = date.today()
+    reference_date = today or date.today()
     if period == "max":
         return None
     if period.endswith("y"):
-        return _subtract_years(today, int(period[:-1]))
+        return _subtract_years(reference_date, int(period[:-1]))
     if period.endswith("mo"):
-        return today - timedelta(days=30 * int(period[:-2]))
+        return reference_date - timedelta(days=30 * int(period[:-2]))
     if period.endswith("d"):
-        return today - timedelta(days=int(period[:-1]))
+        return reference_date - timedelta(days=int(period[:-1]))
     raise ValueError(f"Unsupported period: {period}")
 
 
@@ -259,6 +300,7 @@ def _build_fetch_requests(
     today: date,
     force_refresh: bool,
     missing_ranges: list[tuple[date, date, int]],
+    refresh_recent_days: int = 0,
 ) -> list[MarketDataRequest]:
     if force_refresh or first_stored is None or last_stored is None:
         return [
@@ -268,7 +310,9 @@ def _build_fetch_requests(
                 interval=interval,
                 auto_adjust=auto_adjust,
                 start=requested_start,
-                end=today + timedelta(days=1) if requested_start is not None else None,
+                end=(today if refresh_recent_days > 0 else today + timedelta(days=1))
+                if requested_start is not None
+                else None,
             )
         ]
 
@@ -303,7 +347,21 @@ def _build_fetch_requests(
             )
         )
 
-    if (today - last_stored).days > 3:
+    if refresh_recent_days > 0:
+        requests.append(
+            MarketDataRequest(
+                symbol=symbol,
+                period=period,
+                interval=interval,
+                auto_adjust=auto_adjust,
+                start=min(
+                    last_stored,
+                    today - timedelta(days=refresh_recent_days),
+                ),
+                end=today,
+            )
+        )
+    elif (today - last_stored).days > 3:
         # Include the last stored date so late price corrections can overwrite it.
         requests.append(
             MarketDataRequest(

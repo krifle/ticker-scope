@@ -7,7 +7,11 @@ import unittest
 
 import pandas as pd
 
-from ticker_scope.date_policy import AUTO_BY_TICKER, KOREA_STOCK_MARKET
+from ticker_scope.date_policy import (
+    AUTO_BY_TICKER,
+    CRYPTO_24_7,
+    KOREA_STOCK_MARKET,
+)
 from ticker_scope.data.database import (
     CURRENT_SCHEMA_VERSION,
     get_connection,
@@ -16,6 +20,7 @@ from ticker_scope.data.database import (
 )
 from ticker_scope.data.repositories import (
     add_event,
+    delete_daily_prices_on_or_after,
     delete_event,
     find_missing_price_ranges,
     get_daily_prices,
@@ -194,6 +199,71 @@ class DataStorageTests(unittest.TestCase):
             self.assertEqual(coverage.missing_business_days, 0)
             self.assertEqual(coverage.longest_missing_business_day_run, 0)
             self.assertEqual(missing_ranges, [])
+
+    def test_crypto_coverage_detects_single_missing_calendar_day(self) -> None:
+        history = pd.DataFrame(
+            {
+                "Date": ["2024-01-05", "2024-01-07"],
+                "Close": [10.0, 12.0],
+                "Volume": [100, 300],
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "ticker_scope.sqlite3"
+            init_database(db_path)
+
+            with get_connection(db_path) as connection:
+                upsert_daily_prices(connection, "BTC-USD", history)
+                coverage = get_price_coverage(
+                    connection,
+                    "BTC-USD",
+                    start_date=date(2024, 1, 5),
+                    end_date=date(2024, 1, 7),
+                    today=date(2024, 1, 7),
+                    date_policy=AUTO_BY_TICKER,
+                )
+                missing_ranges = find_missing_price_ranges(
+                    connection,
+                    "BTC-USD",
+                    start_date=date(2024, 1, 5),
+                    end_date=date(2024, 1, 7),
+                    min_business_day_run=1,
+                    date_policy=CRYPTO_24_7,
+                )
+
+            self.assertEqual(coverage.missing_business_days, 1)
+            self.assertEqual(
+                missing_ranges,
+                [(date(2024, 1, 6), date(2024, 1, 6), 1)],
+            )
+
+    def test_incomplete_crypto_prices_can_be_removed_from_cutoff(self) -> None:
+        history = pd.DataFrame(
+            {
+                "Date": ["2024-01-04", "2024-01-05"],
+                "Close": [10.0, 11.0],
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "ticker_scope.sqlite3"
+            init_database(db_path)
+
+            with get_connection(db_path) as connection:
+                upsert_daily_prices(connection, "BTC-USD", history)
+                removed = delete_daily_prices_on_or_after(
+                    connection,
+                    "BTC-USD",
+                    start_date=date(2024, 1, 5),
+                )
+                remaining = get_daily_prices(connection, "BTC-USD")
+
+            self.assertEqual(removed, 1)
+            self.assertEqual(
+                remaining["Date"].dt.date.tolist(),
+                [date(2024, 1, 4)],
+            )
 
     def test_events_can_be_saved_listed_converted_and_deleted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

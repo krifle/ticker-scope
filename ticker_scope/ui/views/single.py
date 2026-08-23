@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import streamlit as st
 
-from ticker_scope.date_policy import date_policy_label, resolve_date_policy_for_symbol
+from ticker_scope.date_policy import (
+    date_policy_label,
+    is_crypto_symbol,
+    resolve_date_policy_for_symbol,
+)
 from ticker_scope.data.market_data import to_prophet_frame
 from ticker_scope.events.calendar import events_to_holidays
 from ticker_scope.modeling.anomalies import anomaly_summary, detect_interval_anomalies
@@ -86,7 +90,9 @@ def render_single_ticker_view(
     anomaly_count = int(anomalies["is_anomaly"].sum())
 
     col1, col2, col3 = st.columns(3)
-    col1.metric("Latest close", f"{latest_price:,.2f}")
+    is_crypto = is_crypto_symbol(symbol)
+    latest_close_label = "Latest completed close" if is_crypto else "Latest close"
+    col1.metric(latest_close_label, f"{latest_price:,.2f}")
     col2.metric("Latest date", str(latest_date))
     col3.metric("Anomalies", f"{anomaly_count:,}")
     render_storage_summary(storage_status)
@@ -96,6 +102,11 @@ def render_single_ticker_view(
         f"Events used: {0 if active_holidays is None else len(active_holidays):,} · "
         f"Date handling: {date_policy_label(effective_date_policy)}"
     )
+    if is_crypto:
+        st.caption(
+            "Crypto daily close basis: 00:00 UTC (09:00 KST). "
+            "The in-progress UTC candle is excluded from model training."
+        )
 
     tabs = st.tabs(
         [

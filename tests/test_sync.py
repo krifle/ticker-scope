@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,6 +24,12 @@ class KoreanHolidayWeekDate(date):
     @classmethod
     def today(cls) -> date:
         return cls(2025, 10, 11)
+
+
+class FixedUtcDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None) -> datetime:
+        return cls(2024, 1, 5, tzinfo=UTC)
 
 
 class SyncTests(unittest.TestCase):
@@ -139,6 +145,70 @@ class SyncTests(unittest.TestCase):
         )
 
         self.assertEqual(result, [period_request, dated_request])
+
+    def test_crypto_sync_excludes_current_utc_candle_and_refreshes_recent_days(
+        self,
+    ) -> None:
+        downloaded = pd.DataFrame(
+            {
+                "Date": pd.to_datetime(
+                    ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"]
+                ),
+                "Close": [10.0, 11.0, 12.0, 13.0],
+                "Volume": [100, 200, 300, 400],
+                "Symbol": ["BTC-USD"] * 4,
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "ticker_scope.sqlite3"
+            init_database(db_path)
+
+            with (
+                patch.dict(
+                    "os.environ",
+                    {"TICKER_SCOPE_DB_PATH": str(db_path)},
+                ),
+                patch.object(sync, "datetime", FixedUtcDateTime),
+                patch.object(
+                    sync,
+                    "load_price_history",
+                    return_value=downloaded,
+                ) as load_price_history,
+            ):
+                first_result = sync.sync_price_history("btc-usd", period="max")
+                second_result = sync.sync_price_history("BTC-USD", period="max")
+
+            self.assertEqual(load_price_history.call_count, 2)
+            self.assertEqual(first_result.fetched_rows, 3)
+            self.assertEqual(first_result.stored_rows, 3)
+            self.assertEqual(len(second_result.history), 3)
+            self.assertEqual(
+                second_result.history["Date"].dt.date.tolist(),
+                [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)],
+            )
+            recent_request = load_price_history.call_args.args[0]
+            self.assertEqual(recent_request.start, date(2024, 1, 2))
+            self.assertEqual(recent_request.end, date(2024, 1, 5))
+
+    def test_crypto_fetch_plan_always_refreshes_three_completed_days(self) -> None:
+        requests = sync._build_fetch_requests(
+            symbol="BTC-USD",
+            period="1y",
+            interval="1d",
+            auto_adjust=True,
+            requested_start=date(2023, 1, 5),
+            first_stored=date(2023, 1, 5),
+            last_stored=date(2024, 1, 4),
+            today=date(2024, 1, 5),
+            force_refresh=False,
+            missing_ranges=[],
+            refresh_recent_days=3,
+        )
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].start, date(2024, 1, 2))
+        self.assertEqual(requests[0].end, date(2024, 1, 5))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ import pandas as pd
 from ticker_scope.date_policy import (
     US_STOCK_MARKET,
     expected_dates_between,
-    normalize_date_policy,
     next_expected_date,
     resolve_date_policy_for_symbol,
 )
@@ -325,6 +324,31 @@ def get_daily_prices(
     for column in ("Open", "High", "Low", "Close", "Volume"):
         result[column] = pd.to_numeric(result[column], errors="coerce")
     return result
+
+
+def delete_daily_prices_on_or_after(
+    connection: sqlite3.Connection,
+    ticker: str,
+    start_date: date | str,
+    interval: str = "1d",
+    adjusted: bool = True,
+) -> int:
+    cursor = connection.execute(
+        """
+        DELETE FROM daily_prices
+        WHERE ticker = ?
+          AND interval = ?
+          AND adjusted = ?
+          AND price_date >= ?
+        """,
+        (
+            ticker.upper(),
+            interval,
+            int(adjusted),
+            _date_string(start_date),
+        ),
+    )
+    return int(cursor.rowcount)
 
 
 def get_price_dates(

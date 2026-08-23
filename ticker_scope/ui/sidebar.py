@@ -66,8 +66,9 @@ def render_sidebar() -> AppControls:
             index=0,
             format_func=date_policy_label,
             help=(
-                "Auto by ticker uses Korea trading days for .KS/.KQ symbols and "
-                "US trading days for other tickers. Daily calendar days keeps every date."
+                "Auto by ticker uses Crypto 24/7 UTC for crypto pairs such as "
+                "BTC-USD, Korea trading days for .KS/.KQ symbols, and US trading "
+                "days for other tickers."
             ),
         )
         force_refresh = st.button("Sync now", width="stretch")

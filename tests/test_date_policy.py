@@ -7,9 +7,11 @@ import pandas as pd
 from ticker_scope.date_policy import (
     AUTO_BY_TICKER,
     CALENDAR_DAY,
+    CRYPTO_24_7,
     KOREA_STOCK_MARKET,
     US_STOCK_MARKET,
     expected_dates_between,
+    is_crypto_symbol,
     make_future_dataframe,
     resolve_date_policy_for_symbol,
 )
@@ -100,6 +102,35 @@ class DatePolicyTests(unittest.TestCase):
         self.assertEqual(
             resolve_date_policy_for_symbol("TSLA", AUTO_BY_TICKER),
             US_STOCK_MARKET,
+        )
+
+    def test_auto_policy_resolves_crypto_pairs_to_24_7_utc(self) -> None:
+        self.assertTrue(is_crypto_symbol("btc-usd"))
+        self.assertTrue(is_crypto_symbol("ETH-EUR"))
+        self.assertFalse(is_crypto_symbol("BRK-B"))
+        self.assertEqual(
+            resolve_date_policy_for_symbol("btc-usd", AUTO_BY_TICKER),
+            CRYPTO_24_7,
+        )
+
+    def test_crypto_future_dates_keep_weekends(self) -> None:
+        prophet_df = pd.DataFrame(
+            {
+                "ds": pd.to_datetime(["2024-03-28", "2024-03-29"]),
+                "y": [10.0, 11.0],
+            }
+        )
+
+        future = make_future_dataframe(
+            prophet_df,
+            periods=3,
+            date_policy=CRYPTO_24_7,
+            include_history=False,
+        )
+
+        self.assertEqual(
+            [item.date().isoformat() for item in future["ds"]],
+            ["2024-03-30", "2024-03-31", "2024-04-01"],
         )
 
     def test_auto_policy_requires_symbol_context_for_date_generation(self) -> None:

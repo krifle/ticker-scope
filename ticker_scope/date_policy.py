@@ -11,12 +11,27 @@ import pandas as pd
 CALENDAR_DAY = "calendar_day"
 US_STOCK_MARKET = "us_stock_market"
 KOREA_STOCK_MARKET = "korea_stock_market"
+CRYPTO_24_7 = "crypto_24_7"
 AUTO_BY_TICKER = "auto_by_ticker"
+
+CRYPTO_QUOTE_SUFFIXES = (
+    "-USD",
+    "-EUR",
+    "-GBP",
+    "-JPY",
+    "-KRW",
+    "-CAD",
+    "-AUD",
+    "-CNY",
+    "-BTC",
+    "-ETH",
+)
 
 DATE_POLICY_OPTIONS = (
     AUTO_BY_TICKER,
     US_STOCK_MARKET,
     KOREA_STOCK_MARKET,
+    CRYPTO_24_7,
     CALENDAR_DAY,
 )
 
@@ -24,6 +39,7 @@ DATE_POLICY_LABELS = {
     AUTO_BY_TICKER: "Auto by ticker",
     US_STOCK_MARKET: "US stock trading days",
     KOREA_STOCK_MARKET: "Korea stock trading days",
+    CRYPTO_24_7: "Crypto 24/7 · UTC",
     CALENDAR_DAY: "Daily calendar days",
 }
 
@@ -65,6 +81,10 @@ def normalize_date_policy(value: str | None) -> str:
         "krx": KOREA_STOCK_MARKET,
         "kospi": KOREA_STOCK_MARKET,
         "kosdaq": KOREA_STOCK_MARKET,
+        "crypto": CRYPTO_24_7,
+        "crypto_24_7": CRYPTO_24_7,
+        "crypto_utc": CRYPTO_24_7,
+        "24_7": CRYPTO_24_7,
     }
     if normalized in aliases:
         return aliases[normalized]
@@ -79,7 +99,17 @@ def resolve_date_policy_for_symbol(symbol: str, date_policy: str | None) -> str:
     normalized_symbol = symbol.strip().upper()
     if normalized_symbol.endswith((".KS", ".KQ")):
         return KOREA_STOCK_MARKET
+    if is_crypto_symbol(normalized_symbol):
+        return CRYPTO_24_7
     return US_STOCK_MARKET
+
+
+def is_crypto_symbol(symbol: str) -> bool:
+    normalized_symbol = symbol.strip().upper()
+    return any(
+        normalized_symbol.endswith(suffix) and len(normalized_symbol) > len(suffix)
+        for suffix in CRYPTO_QUOTE_SUFFIXES
+    )
 
 
 def make_future_dataframe(
@@ -127,7 +157,7 @@ def make_future_dates(
 
     policy = normalize_date_policy(date_policy)
     last_timestamp = _normalize_timestamp(last_date)
-    if policy == CALENDAR_DAY:
+    if policy in (CALENDAR_DAY, CRYPTO_24_7):
         return pd.Series(
             pd.date_range(
                 start=last_timestamp + pd.Timedelta(days=1),
@@ -157,7 +187,7 @@ def expected_dates_between(
 
     policy = normalize_date_policy(date_policy)
     dates = pd.date_range(start=start_timestamp, end=end_timestamp, freq="D")
-    if policy == CALENDAR_DAY:
+    if policy in (CALENDAR_DAY, CRYPTO_24_7):
         return [item.date() for item in dates]
 
     return [item.date() for item in dates if is_stock_trading_day(item, policy)]
@@ -171,7 +201,10 @@ def next_expected_date(
     current = _normalize_timestamp(value)
     while True:
         current += pd.Timedelta(days=1)
-        if policy == CALENDAR_DAY or is_stock_trading_day(current, policy):
+        if policy in (CALENDAR_DAY, CRYPTO_24_7) or is_stock_trading_day(
+            current,
+            policy,
+        ):
             return current.date()
 
 
@@ -186,7 +219,7 @@ def is_stock_trading_day(
         return is_korea_stock_trading_day(value)
     if policy == AUTO_BY_TICKER:
         raise ValueError("Auto date policy requires a ticker symbol.")
-    if policy == CALENDAR_DAY:
+    if policy in (CALENDAR_DAY, CRYPTO_24_7):
         return True
     raise ValueError(f"Unsupported date policy: {date_policy}")
 
